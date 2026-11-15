@@ -5,8 +5,8 @@ description = "Генератор потока результатов торго
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "clickhouse-connect>=0.8.0",
-    "pydantic-settings>=2.6.0",
+    "clickhouse-connect>=0.8.0,<1",
+    "pydantic-settings>=2.6.0,<3",
 ]
 
 [project.scripts]
@@ -16,6 +16,9 @@ auction-generator = "auction_gen.cli:main"
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
 ]
 
 [build-system]
@@ -31,3 +34,15 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["clickhouse_connect", "clickhouse_connect.*"]
+ignore_missing_imports = true

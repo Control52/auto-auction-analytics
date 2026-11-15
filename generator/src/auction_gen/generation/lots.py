@@ -7,7 +7,7 @@
 import random
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from auction_gen.generation.anomalies import AnomalyKind, AnomalyPolicy
 from auction_gen.generation.catalog import Catalog
@@ -43,6 +43,7 @@ class LotGenerator:
     def __init__(
         self, catalog: Catalog, anomaly_policy: AnomalyPolicy, rng: random.Random, lots_at_peak: int
     ) -> None:
+        self._seed = rng.getrandbits(128)
         self._catalog = catalog
         self._anomaly_policy = anomaly_policy
         self._rng = rng
@@ -65,8 +66,7 @@ class LotGenerator:
         for auction in self._catalog.auctions:
             profile = self._catalog.auction_profiles[auction.auction_id]
             weights.append(
-                profile.volume
-                * activity(at, profile.utc_offset_hours, auction.trading_weekday)
+                profile.volume * activity(at, profile.utc_offset_hours, auction.trading_weekday)
             )
         return weights
 
@@ -79,6 +79,21 @@ class LotGenerator:
 
     def generate_batch(self, at: datetime) -> list[LotSale]:
         """Пачка лотов на момент at. Площадки выбираются по весу: активные — чаще."""
+        if at.tzinfo is None:
+            raise ValueError("at must be timezone-aware")
+        at = at.astimezone(UTC)
+        if at.second or at.microsecond:
+            raise ValueError("batch timestamp must be aligned to a minute")
+        self._rng.seed(f"{self._seed}:{at.isoformat()}")
+        self._anomaly_policy.reset_rng(self._rng)
+        # Local date + minute block + ordinal uniquely identify a lot on an auction.
+        self._next_lot_number = {}
+        for auction in self._catalog.auctions:
+            offset = self._catalog.auction_profiles[auction.auction_id].utc_offset_hours
+            local = at + timedelta(hours=offset)
+            self._next_lot_number[auction.auction_id] = (
+                local.hour * 60 + local.minute
+            ) * self._lots_at_peak + FIRST_LOT_NUMBER
         auctions = self._rng.choices(
             self._catalog.auctions, weights=self._auction_weights(at), k=self.batch_size(at)
         )
@@ -110,7 +125,10 @@ class LotGenerator:
         self._next_lot_number[auction.auction_id] += 1
 
         return LotSale(
-            lot_sale_id=uuid.uuid4(),
+            lot_sale_id=uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"auction:{self._seed}:{at.isoformat()}:{auction.auction_id}:{lot_number}",
+            ),
             auction_id=auction.auction_id,
             model_id=model.model_id,
             grade_id=grade.grade_id,

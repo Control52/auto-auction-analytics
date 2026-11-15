@@ -24,7 +24,7 @@ class Auction:
     name: str
     city: str
     country: str
-    trading_weekday: int # 0=Monday, 6=Sunday
+    trading_weekday: int  # 0=Monday, 6=Sunday
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +51,8 @@ class Grade:
 class LotSale:
     """FACT_LOT_SALE: результат торгов по одному лоту.
 
-    Зерно: одна строка = одна машина, прошедшая торги на одной площадке в одну минуту.
+    Зерно: одна строка = один результат торгов лота на площадке.
+    event_ts — минута UTC; lot_number уникален в пределах местной даты и площадки.
     """
 
     lot_sale_id: uuid.UUID
