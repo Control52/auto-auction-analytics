@@ -7,7 +7,7 @@
 import random
 import uuid
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from auction_gen.generation.anomalies import AnomalyKind, AnomalyPolicy
 from auction_gen.generation.catalog import Catalog
@@ -22,8 +22,9 @@ from auction_gen.generation.metrics import (
 from auction_gen.generation.seasonality import activity
 from auction_gen.models import Auction, LotSale, SaleStatus
 
-MIN_BATCH_SIZE = 1  # даже глубокой ночью хотя бы один лот, чтобы поток не замирал
-FIRST_LOT_NUMBER = 1  # с какого номера начинается нумерация лотов на площадке
+MIN_BATCH_SIZE = 1  # даже глубокой ночью хотя бы один лот в минуту, чтобы поток не замирал
+FIRST_LOT_NUMBER = 1  # с какого номера начинается нумерация лотов на площадке за день
+SECONDS_PER_MINUTE = 60
 
 # --- выбросы ---
 PRICE_SPIKE_MIN = 4  # PRICE_SPIKE: итоговая цена в 4–7 раз выше стартовой
@@ -43,11 +44,10 @@ class LotGenerator:
     def __init__(
         self, catalog: Catalog, anomaly_policy: AnomalyPolicy, rng: random.Random, lots_at_peak: int
     ) -> None:
-        self._seed = rng.getrandbits(128)
         self._catalog = catalog
         self._anomaly_policy = anomaly_policy
         self._rng = rng
-        self._lots_at_peak = lots_at_peak  # размер пачки, если бы все площадки были в пике
+        self._lots_at_peak = lots_at_peak  # лотов в минуту, если бы все площадки были в пике
 
         # веса для выбора: популярная модель и частая оценка выпадают чаще
         self._model_weights = [p.popularity for p in catalog.model_profiles.values()]
@@ -57,8 +57,8 @@ class LotGenerator:
             g for g in catalog.grades if g.grade_code == FULL_PRICE_GRADE_CODE
         )
 
-        # номер следующего лота на каждой площадке
-        self._next_lot_number = {a.auction_id: FIRST_LOT_NUMBER for a in catalog.auctions}
+        # последний выданный номер лота на каждой площадке: (местная дата, номер)
+        self._last_lot_number: dict[int, tuple[date | None, int]] = {}
 
     def _auction_weights(self, at: datetime) -> list[float]:
         """Вес площадки сейчас = её размер × её активность в этот момент."""
@@ -70,34 +70,40 @@ class LotGenerator:
             )
         return weights
 
-    def batch_size(self, at: datetime) -> int:
-        """Сколько лотов в пачке: днём много, ночью мало."""
+    def _activity_share(self, at: datetime) -> float:
+        """Доля от максимума: 1.0 — все площадки в пике, около 0.01 — почти все спят."""
         total_volume = sum(p.volume for p in self._catalog.auction_profiles.values())
-        # доля от максимума: 1.0 — все площадки в пике, 0.01 — почти все спят
-        share = sum(self._auction_weights(at)) / total_volume
-        return max(MIN_BATCH_SIZE, round(self._lots_at_peak * share))
+        return sum(self._auction_weights(at)) / total_volume
+
+    def batch_size(self, at: datetime) -> int:
+        """Сколько лотов за одну минуту: днём много, ночью мало."""
+        return max(MIN_BATCH_SIZE, round(self._lots_at_peak * self._activity_share(at)))
+
+    def expected_lots(self, at: datetime, seconds: float) -> float:
+        """Сколько лотов в среднем приходится на отрезок в seconds секунд (может быть дробным)."""
+        return self._lots_at_peak * self._activity_share(at) * seconds / SECONDS_PER_MINUTE
 
     def generate_batch(self, at: datetime) -> list[LotSale]:
-        """Пачка лотов на момент at. Площадки выбираются по весу: активные — чаще."""
-        if at.tzinfo is None:
-            raise ValueError("at must be timezone-aware")
-        at = at.astimezone(UTC)
-        if at.second or at.microsecond:
-            raise ValueError("batch timestamp must be aligned to a minute")
-        self._rng.seed(f"{self._seed}:{at.isoformat()}")
-        self._anomaly_policy.reset_rng(self._rng)
-        # Local date + minute block + ordinal uniquely identify a lot on an auction.
-        self._next_lot_number = {}
-        for auction in self._catalog.auctions:
-            offset = self._catalog.auction_profiles[auction.auction_id].utc_offset_hours
-            local = at + timedelta(hours=offset)
-            self._next_lot_number[auction.auction_id] = (
-                local.hour * 60 + local.minute
-            ) * self._lots_at_peak + FIRST_LOT_NUMBER
+        """Все лоты одной минуты at — для догрузки истории."""
+        return self.generate_lots(at, self.batch_size(at))
+
+    def generate_lots(self, at: datetime, count: int) -> list[LotSale]:
+        """count лотов в момент at. Площадки выбираются по весу: активные — чаще."""
+        if count <= 0:
+            return []
         auctions = self._rng.choices(
-            self._catalog.auctions, weights=self._auction_weights(at), k=self.batch_size(at)
+            self._catalog.auctions, weights=self._auction_weights(at), k=count
         )
         return [self.generate_lot(at, auction) for auction in auctions]
+
+    def _next_lot_number(self, auction: Auction, at: datetime) -> int:
+        """Номер лота на площадке. Каждый местный день нумерация начинается заново."""
+        offset = self._catalog.auction_profiles[auction.auction_id].utc_offset_hours
+        local_day = (at + timedelta(hours=offset)).date()
+        day, number = self._last_lot_number.get(auction.auction_id, (None, 0))
+        number = number + 1 if day == local_day else FIRST_LOT_NUMBER
+        self._last_lot_number[auction.auction_id] = (local_day, number)
+        return number
 
     def generate_lot(self, at: datetime, auction: Auction) -> LotSale:
         """Один лот на площадке auction в момент at."""
@@ -121,19 +127,14 @@ class LotGenerator:
         )
         metrics = self._apply_anomaly(metrics, anomaly)
 
-        lot_number = self._next_lot_number[auction.auction_id]
-        self._next_lot_number[auction.auction_id] += 1
-
         return LotSale(
-            lot_sale_id=uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"auction:{self._seed}:{at.isoformat()}:{auction.auction_id}:{lot_number}",
-            ),
+            # UUID из нашего rng, а не uuid4(): с тем же seed получаются те же id
+            lot_sale_id=uuid.UUID(int=rng.getrandbits(128), version=4),
             auction_id=auction.auction_id,
             model_id=model.model_id,
             grade_id=grade.grade_id,
             event_ts=at,
-            lot_number=lot_number,
+            lot_number=self._next_lot_number(auction, at),
             manufacture_year=metrics.manufacture_year,
             mileage_km=metrics.mileage_km,
             start_price_usd=metrics.start_price_usd,

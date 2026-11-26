@@ -16,9 +16,6 @@ class AnomalyPolicy:
         self._probability = probability
         self._rng = rng
 
-    def reset_rng(self, rng: random.Random) -> None:
-        self._rng = rng
-
     def decide(self) -> AnomalyKind | None:
         if self._rng.random() >= self._probability:
             return None

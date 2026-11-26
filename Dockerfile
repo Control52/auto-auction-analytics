@@ -1,4 +1,6 @@
-FROM python:3.12.10-slim AS dependencies
+# Один Dockerfile на два образа: generator (генератор) и ui (панель стенда).
+# Сначала ставим только зависимости — этот слой кэшируется и не пересобирается при правке кода.
+FROM python:3.13-slim AS dependencies
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PATH="/app/generator/.venv/bin:$PATH"
 RUN pip install --no-cache-dir uv==0.13.8

@@ -3,7 +3,7 @@ name = "auction-generator"
 version = "0.1.0"
 description = "Генератор потока результатов торгов на автоаукционах"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = [
     "clickhouse-connect>=0.8.0,<1",
     "pydantic-settings>=2.6.0,<3",
@@ -27,13 +27,13 @@ packages = ["src/auction_gen"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "B", "UP"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 strict = true
 
 [[tool.mypy.overrides]]
