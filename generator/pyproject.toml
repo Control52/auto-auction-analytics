@@ -14,11 +14,8 @@ auction-generator = "auction_gen.cli:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.0.0",
     "ruff>=0.8.0",
     "mypy>=1.13.0",
-    "fastapi>=0.115,<1",
-    "httpx>=0.28,<1",
 ]
 
 [build-system]
@@ -34,10 +31,6 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "B", "UP"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-q"
 
 [tool.mypy]
 python_version = "3.12"

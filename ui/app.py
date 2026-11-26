@@ -1,4 +1,4 @@
-"""Local platform panel: service status, auction data, control and Compose logs."""
+"""Панель стенда: состояние сервисов, просмотр данных, управление генератором и логи."""
 
 import json
 import os
@@ -24,7 +24,25 @@ CH = ClickHouseSettings()
 CONTROL = os.environ.get("GENERATOR_CONTROL_URL", "http://localhost:9100")
 SUPERSET = os.environ.get("SUPERSET_URL", "http://localhost:8088")
 PROJECT = os.environ.get("COMPOSE_PROJECT_NAME", "auto-auction-analytics")
-TABLES = ("lot_sales", "fact_lot_sale", "dim_auction", "dim_model", "dim_grade")
+TABLES = (
+    "lot_sales",
+    "fact_lot_sale",
+    "dim_auction",
+    "dim_model",
+    "dim_grade",
+    "sales_hourly",
+    "model_daily",
+    "year_daily",
+)
+# как сортировать таблицы, у которых нет event_ts
+ORDERING = {
+    "dim_auction": "auction_id",
+    "dim_model": "model_id",
+    "dim_grade": "grade_id",
+    "sales_hourly": "hour DESC, auction_id",
+    "model_daily": "day DESC, model_id",
+    "year_daily": "day DESC, manufacture_year",
+}
 
 
 @app.exception_handler(ClickHouseError)
@@ -49,8 +67,7 @@ def query(sql: str, params: dict[str, Any] | None = None) -> tuple[list[str], li
 def source(table: str) -> str:
     if table not in TABLES:
         raise HTTPException(400, "Неизвестная таблица")
-    suffix = "" if table == "lot_sales" else " FINAL"
-    return f"{CH.database}.{table}{suffix}"
+    return f"{CH.database}.{table}"
 
 
 def control_request(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
@@ -230,13 +247,7 @@ def data(
             countIf(is_anomaly = 1) AS anomalies
             FROM {selected}{where} GROUP BY bucket ORDER BY bucket DESC LIMIT {{limit:UInt32}}"""
     else:
-        ordering = (
-            "event_ts DESC, lot_sale_id"
-            if is_fact
-            else {"dim_auction": "auction_id", "dim_model": "model_id", "dim_grade": "grade_id"}[
-                table
-            ]
-        )
+        ordering = "event_ts DESC, lot_sale_id" if is_fact else ORDERING[table]
         sql = f"SELECT * FROM {selected}{where} ORDER BY {ordering} LIMIT {{limit:UInt32}}"
     columns, rows = query(sql, params)
     return {"columns": columns, "rows": rows, "row_count": len(rows), "agg": agg}

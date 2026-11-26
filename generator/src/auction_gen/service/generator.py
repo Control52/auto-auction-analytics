@@ -1,11 +1,14 @@
-"""Minute-based auction simulation, buffered inserts and durable replay checkpoints."""
+"""Сервис генерации: основной цикл «пачка → запись в базу».
 
-import hashlib
-import json
+Две фазы:
+- backfill — догоняем историю от backfill_start до текущей минуты;
+- realtime — дальше пишем новые лоты по мере хода реального времени.
+После перезапуска продолжаем с последнего записанного в базу лота.
+"""
+
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 
 from auction_gen.config import Settings
@@ -13,11 +16,11 @@ from auction_gen.control import GeneratorStatus
 from auction_gen.generation.catalog import Catalog
 from auction_gen.generation.lots import LotGenerator
 from auction_gen.models import LotSale
-from auction_gen.repository.base import Checkpoint, Repository
+from auction_gen.repository.base import Repository
 from auction_gen.retry import RetryPolicy
 
 logger = logging.getLogger(__name__)
-STEP = timedelta(minutes=1)
+STEP = timedelta(minutes=1)  # шаг моделирования: одна минута
 
 
 class GeneratorService:
@@ -40,37 +43,22 @@ class GeneratorService:
         self.stop_event = stop_event
         self.status = status
         self.clock = clock or (lambda: datetime.now(UTC))
-        # Buffer size and wait interval do not affect generated data.
-        payload = {
-            "version": 1,
-            "seed": settings.generator.seed,
-            "lots_at_peak": settings.generator.lots_at_peak,
-            "anomaly_probability": settings.generator.anomaly_probability,
-            "catalog": {
-                key: [asdict(x) for x in getattr(catalog, key)]
-                for key in ("auctions", "models", "grades")
-            },
-        }
-        self.fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
     def _initialize(self) -> datetime:
-        self.retry.execute(self.repository.ensure_schema)
-        checkpoint = self.retry.execute(self.repository.checkpoint)
-        if checkpoint and checkpoint.fingerprint != self.fingerprint:
-            raise ValueError("Generation parameters changed; use a new ClickHouse database")
-        if checkpoint is None:
-            checkpoint = Checkpoint(self.settings.generator.backfill_start, self.fingerprint)
-            self.retry.execute(lambda: self.repository.save_checkpoint(checkpoint))
-        self.retry.execute(lambda: self.repository.upsert_catalog(self.catalog))
-        return checkpoint.next_ts
+        """Записать справочники и понять, с какой минуты продолжать генерацию."""
+        self.retry.execute(lambda: self.repository.replace_catalog(self.catalog))
+        last = self.retry.execute(self.repository.last_event_ts)
+        start = self.settings.generator.backfill_start
+        if last is None or last < start:
+            return start
+        # продолжаем со следующей минуты после последнего записанного лота
+        return last.replace(second=0, microsecond=0) + STEP
 
-    def _store(self, batch: list[LotSale], next_ts: datetime) -> None:
-        # Commit progress only after the complete insert succeeds. If it fails or the
-        # process dies, deterministic replay + FINAL reads make the retry idempotent.
+    def _store(self, batch: list[LotSale]) -> None:
+        # Если вставка упала по таймауту, но на самом деле дошла, retry пришлёт
+        # ту же пачку ещё раз — ClickHouse узнает её и не запишет дубль.
         self.retry.execute(lambda: self.repository.insert_lots(batch))
-        checkpoint = Checkpoint(next_ts, self.fingerprint)
-        self.retry.execute(lambda: self.repository.save_checkpoint(checkpoint))
-        logger.info("Stored %d lots; next minute %s", len(batch), next_ts.isoformat())
+        logger.info("Записано лотов: %d, последняя минута %s", len(batch), batch[-1].event_ts)
 
     def _status(self, mode: str, current: datetime, now: datetime) -> None:
         start = self.settings.generator.backfill_start
@@ -104,15 +92,15 @@ class GeneratorService:
                     continue
                 mode = "backfill" if current < cutoff else "realtime"
                 batch: list[LotSale] = []
-                # A minute is never split. batch_size is an insert target, not a
-                # change in auction volume; a single minute may exceed the target.
+                # Копим минуты в одну пачку, пока не наберём batch_size строк.
+                # Минуту не делим: если в ней больше batch_size лотов, пачка будет больше.
                 while current <= cutoff and not self.stop_event.is_set():
                     batch.extend(self.generator.generate_batch(current))
                     current += STEP
                     if len(batch) >= self.status.batch_size:
                         break
                 if batch:
-                    self._store(batch, current)
+                    self._store(batch)
                     self._status(mode, current - STEP, now)
                 if once:
                     return
@@ -120,7 +108,7 @@ class GeneratorService:
             self.status.update(
                 mode="error", current_timestamp=current or self.clock(), progress_pct=0
             )
-            logger.exception("Generator failed")
+            logger.exception("Генератор остановлен из-за ошибки")
             raise
         finally:
             if self.stop_event.is_set():

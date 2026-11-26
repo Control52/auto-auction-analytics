@@ -1,6 +1,9 @@
+"""Хранилище в памяти: для тестов и запуска без ClickHouse."""
+
+from datetime import datetime
+
 from auction_gen.generation.catalog import Catalog
 from auction_gen.models import Auction, CarModel, Grade, LotSale
-from auction_gen.repository.base import Checkpoint
 
 
 class InMemoryRepository:
@@ -8,17 +11,15 @@ class InMemoryRepository:
         self.auctions: list[Auction] = []
         self.models: list[CarModel] = []
         self.grades: list[Grade] = []
+        # словарь по lot_sale_id: повторная вставка той же пачки не создаёт дублей,
+        # так же как дедупликация пачек в ClickHouse
         self._lots: dict[object, LotSale] = {}
-        self._checkpoint: Checkpoint | None = None
 
     @property
     def lots(self) -> list[LotSale]:
         return list(self._lots.values())
 
-    def ensure_schema(self) -> None:
-        pass
-
-    def upsert_catalog(self, catalog: Catalog) -> None:
+    def replace_catalog(self, catalog: Catalog) -> None:
         self.auctions = list(catalog.auctions)
         self.models = list(catalog.models)
         self.grades = list(catalog.grades)
@@ -26,11 +27,8 @@ class InMemoryRepository:
     def insert_lots(self, lots: list[LotSale]) -> None:
         self._lots.update((lot.lot_sale_id, lot) for lot in lots)
 
-    def checkpoint(self) -> Checkpoint | None:
-        return self._checkpoint
-
-    def save_checkpoint(self, value: Checkpoint) -> None:
-        self._checkpoint = value
+    def last_event_ts(self) -> datetime | None:
+        return max((lot.event_ts for lot in self._lots.values()), default=None)
 
     def close(self) -> None:
         pass
