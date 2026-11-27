@@ -1,13 +1,211 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Автоаукционы · Платформа</title><link rel="stylesheet" href="/static/style.css"></head>
-<body><header><div class="header-inner"><div class="brand"><div class="logo">A</div><div class="brand-name">Автоаукционы</div></div><div class="brand-sub">состояние платформы · данные торгов</div><div class="header-right"><span id="clock">Подключение…</span><a href="http://localhost:8088" target="_blank" rel="noopener">Superset ↗</a><button id="themeBtn" class="theme-toggle">◐</button></div></div></header>
-<main><div class="grid"><div class="card"><div class="card-label">ClickHouse</div><div class="pill loading" id="chPill">…</div><div class="card-sub" id="latency">—</div></div><div class="card"><div class="card-label">Superset</div><div class="pill loading" id="ssPill">…</div></div><div class="card"><div class="card-label">Генератор</div><div class="pill loading" id="genPill">…</div><div class="card-sub" id="mode">—</div></div><div class="card"><div class="card-label">Результатов торгов</div><div class="card-value" id="total">—</div><div class="card-sub" id="auctions">—</div></div></div>
-<div class="panel"><div class="panel-head"><div class="seg"><button data-tab="status" class="active">Состояние</button><button data-tab="data">Данные</button><button data-tab="logs">Логи</button></div></div><div class="panel-body">
-<section id="statusView"><h2>Загрузка данных</h2><div class="gen-status"><div class="gen-mode" id="progressLabel">Ожидание генератора</div><div class="progress"><div class="progress-bar" id="progress" style="width:0%"></div></div><div class="gen-meta"><span>Последний момент генерации (UTC): <b id="current">—</b></span><span>Последний лот в БД (UTC): <b id="latest">—</b></span></div></div>
-<div class="controls" style="margin-top:16px"><label>Строк в пачке <input id="batchSize" type="number" min="1" max="1000000" value="1000"></label><button class="ghost" id="rateBtn">Применить</button><button class="stop" id="stopBtn">Остановить генератор</button><span id="controlMessage" role="status"></span></div>
-<p class="mut">Торги моделируются по минутам. Размер пачки меняет скорость загрузки истории, объём торгов сохраняется.</p><div class="charts-row"><div class="chart-card"><div class="chart-title">Задержка запроса ClickHouse, мс</div><div id="latChart" class="chart"></div></div><div class="chart-card"><div class="chart-title">Новые лоты между опросами</div><div id="rateChart" class="chart"></div></div></div><pre id="statusError" role="status"></pre></section>
-<section id="dataView" hidden><h2>Данные автоаукционов</h2><div class="controls"><select id="table"><option value="lot_sales">Результаты торгов со справочниками</option><option value="fact_lot_sale">Факты торгов</option><option value="dim_auction">Площадки</option><option value="dim_model">Модели автомобилей</option><option value="dim_grade">Оценки состояния</option><option value="sales_hourly">MV: продажи по часам и площадкам</option><option value="model_daily">MV: продажи моделей по дням</option><option value="year_daily">MV: год выпуска по дням</option></select><select id="limit"><option>20</option><option>50</option><option>100</option><option>500</option></select><button id="refreshBtn" class="ghost">Обновить</button><label><input id="autoData" type="checkbox"> автообновление</label></div>
-<div id="filters" class="filters"><div class="f-group"><label>Площадка</label><select id="auction_id"><option value="">Все</option></select></div><div class="f-group"><label>Модель</label><select id="model_id"><option value="">Все</option></select></div><div class="f-group"><label>Оценка</label><select id="grade_id"><option value="">Все</option></select></div><div class="f-group"><label>Страна</label><select id="country"><option value="">Все</option></select></div><div class="f-group"><label>Бренд</label><select id="brand"><option value="">Все</option></select></div><div class="f-group"><label>Продажа</label><select id="sale_status"><option value="">Все</option><option value="sold">Продано</option><option value="unsold">Не продано</option></select></div><div class="f-group"><label>Аномалия</label><select id="is_anomaly"><option value="">Все</option><option value="1">Да</option><option value="0">Нет</option></select></div><div class="f-group"><label>От (UTC)</label><input id="from_ts" type="datetime-local"></div><div class="f-group"><label>До (UTC)</label><input id="to_ts" type="datetime-local"></div><div class="f-group"><label>Поиск</label><input id="search" placeholder="Площадка, модель…"></div><div class="f-group"><label>Группировка</label><select id="agg"><option value="">Лоты</option><option value="minute">По минутам</option><option value="hour">По часам</option><option value="day">По дням</option></select></div><button class="primary" id="applyBtn">Применить</button><button class="ghost" id="clearBtn">Сбросить</button></div><p id="dataMeta" role="status"></p><div class="table-wrap"><table id="dataTable"><thead></thead><tbody></tbody></table></div></section>
-<section id="logsView" hidden><h2>Логи сервисов</h2><div class="controls"><select id="container"></select><button id="logsBtn" class="ghost">Обновить</button><label><input id="autoLogs" type="checkbox" checked> автообновление</label></div><pre class="log-view" id="logView">Ожидание…</pre></section>
-</div></div></main><script src="/static/app.js"></script></body></html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Автоаукционы · Платформа</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- Шапка: название, время последнего обновления, ссылка на Superset, смена темы -->
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="logo">A</div>
+        <div class="brand-name">Автоаукционы</div>
+      </div>
+      <div class="brand-sub">состояние платформы · данные торгов</div>
+      <div class="header-right">
+        <span id="clock">Подключение…</span>
+        <a href="http://localhost:8088" target="_blank" rel="noopener">Superset ↗</a>
+        <button id="themeBtn" class="theme-toggle">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Карточки состояния сервисов -->
+    <div class="grid">
+      <div class="card">
+        <div class="card-label">ClickHouse</div>
+        <div class="pill loading" id="chPill">…</div>
+        <div class="card-sub" id="latency">—</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Superset</div>
+        <div class="pill loading" id="ssPill">…</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Генератор</div>
+        <div class="pill loading" id="genPill">…</div>
+        <div class="card-sub" id="mode">—</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Результатов торгов</div>
+        <div class="card-value" id="total">—</div>
+        <div class="card-sub" id="auctions">—</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <!-- Вкладки -->
+      <div class="panel-head">
+        <div class="seg">
+          <button data-tab="status" class="active">Состояние</button>
+          <button data-tab="data">Данные</button>
+          <button data-tab="logs">Логи</button>
+        </div>
+      </div>
+
+      <div class="panel-body">
+        <!-- Вкладка «Состояние»: прогресс генератора и управление -->
+        <section id="statusView">
+          <h2>Загрузка данных</h2>
+          <div class="gen-status">
+            <div class="gen-mode" id="progressLabel">Ожидание генератора</div>
+            <div class="progress">
+              <div class="progress-bar" id="progress" style="width:0%"></div>
+            </div>
+            <div class="gen-meta">
+              <span>Последний момент генерации (UTC): <b id="current">—</b></span>
+              <span>Последний лот в БД (UTC): <b id="latest">—</b></span>
+            </div>
+          </div>
+
+          <div class="controls" style="margin-top:16px">
+            <label>Строк в пачке <input id="batchSize" type="number" min="1" max="1000000" value="1000"></label>
+            <button class="ghost" id="rateBtn">Применить</button>
+            <button class="stop" id="stopBtn">Остановить генератор</button>
+            <span id="controlMessage" role="status"></span>
+          </div>
+          <p class="mut">
+            Сначала догружается история по минутам, затем новые лоты пишутся пачкой раз в несколько секунд.
+            «Строк в пачке» влияет только на скорость загрузки истории, объём торгов не меняется.
+          </p>
+
+          <div class="charts-row">
+            <div class="chart-card">
+              <div class="chart-title">Задержка запроса ClickHouse, мс</div>
+              <div id="latChart" class="chart"></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-title">Новые лоты между опросами</div>
+              <div id="rateChart" class="chart"></div>
+            </div>
+          </div>
+          <pre id="statusError" role="status"></pre>
+        </section>
+
+        <!-- Вкладка «Данные»: таблицы, MV и фильтры -->
+        <section id="dataView" hidden>
+          <h2>Данные автоаукционов</h2>
+          <div class="controls">
+            <select id="table">
+              <option value="lot_sales">Результаты торгов со справочниками</option>
+              <option value="fact_lot_sale">Факты торгов</option>
+              <option value="dim_auction">Площадки</option>
+              <option value="dim_model">Модели автомобилей</option>
+              <option value="dim_grade">Оценки состояния</option>
+              <option value="sales_hourly">MV: продажи по часам и площадкам</option>
+              <option value="model_daily">MV: продажи моделей по дням</option>
+              <option value="year_daily">MV: год выпуска по дням</option>
+            </select>
+            <select id="limit">
+              <option>20</option>
+              <option>50</option>
+              <option>100</option>
+              <option>500</option>
+            </select>
+            <button id="refreshBtn" class="ghost">Обновить</button>
+            <label><input id="autoData" type="checkbox"> автообновление</label>
+          </div>
+
+          <!-- Фильтры показываются только для таблиц с результатами торгов -->
+          <div id="filters" class="filters">
+            <div class="f-group">
+              <label>Площадка</label>
+              <select id="auction_id"><option value="">Все</option></select>
+            </div>
+            <div class="f-group">
+              <label>Модель</label>
+              <select id="model_id"><option value="">Все</option></select>
+            </div>
+            <div class="f-group">
+              <label>Оценка</label>
+              <select id="grade_id"><option value="">Все</option></select>
+            </div>
+            <div class="f-group">
+              <label>Страна</label>
+              <select id="country"><option value="">Все</option></select>
+            </div>
+            <div class="f-group">
+              <label>Бренд</label>
+              <select id="brand"><option value="">Все</option></select>
+            </div>
+            <div class="f-group">
+              <label>Продажа</label>
+              <select id="sale_status">
+                <option value="">Все</option>
+                <option value="sold">Продано</option>
+                <option value="unsold">Не продано</option>
+              </select>
+            </div>
+            <div class="f-group">
+              <label>Аномалия</label>
+              <select id="is_anomaly">
+                <option value="">Все</option>
+                <option value="1">Да</option>
+                <option value="0">Нет</option>
+              </select>
+            </div>
+            <div class="f-group">
+              <label>От (UTC)</label>
+              <input id="from_ts" type="datetime-local">
+            </div>
+            <div class="f-group">
+              <label>До (UTC)</label>
+              <input id="to_ts" type="datetime-local">
+            </div>
+            <div class="f-group">
+              <label>Поиск</label>
+              <input id="search" placeholder="Площадка, модель…">
+            </div>
+            <div class="f-group">
+              <label>Группировка</label>
+              <select id="agg">
+                <option value="">Лоты</option>
+                <option value="minute">По минутам</option>
+                <option value="hour">По часам</option>
+                <option value="day">По дням</option>
+              </select>
+            </div>
+            <button class="primary" id="applyBtn">Применить</button>
+            <button class="ghost" id="clearBtn">Сбросить</button>
+          </div>
+
+          <p id="dataMeta" role="status"></p>
+          <div class="table-wrap">
+            <table id="dataTable">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Вкладка «Логи»: логи контейнеров стенда -->
+        <section id="logsView" hidden>
+          <h2>Логи сервисов</h2>
+          <div class="controls">
+            <select id="container"></select>
+            <button id="logsBtn" class="ghost">Обновить</button>
+            <label><input id="autoLogs" type="checkbox" checked> автообновление</label>
+          </div>
+          <pre class="log-view" id="logView">Ожидание…</pre>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

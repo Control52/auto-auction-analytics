@@ -1,15 +1,12 @@
-# Auction generator
+# auction-generator
 
-Генератор синтетических результатов торгов автоаукционов.
-Подробная инструкция и конфигурация — в [корневом README](../README.md).
+Генератор потока результатов торгов на автоаукционах. Описание проекта, запуск
+и настройки — в [корневом README](../README.md).
 
-Из корня репозитория:
+Запуск без Docker (из корня репозитория, Python 3.13, нужен запущенный ClickHouse):
 
 ```bash
 uv sync --project generator
-uv run --project generator auction-generator --once
-uv run --project generator auction-generator --repository clickhouse
+uv run --project generator auction-generator --once                        # одна пачка в память
+uv run --project generator auction-generator --repository clickhouse       # поток в ClickHouse
 ```
-
-Python 3.12+. Настройки: `GENERATOR_*` и `CLICKHOUSE_*`, корневой `.env`.
-Один шаг моделирования — минута UTC; история продолжается с сохранённого checkpoint.

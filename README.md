@@ -1,172 +1,211 @@
-# Аналитика автоаукционов
+# Аналитика торгов на автоаукционах
 
-Учебный стенд на том же этапе, что локальный пример RealTime-AnalyticsPlatform:
-генерация синтетических результатов торгов → ClickHouse → просмотр данных и Superset.
-Готовые BI-дашборды и Jupyter-исследования в этот этап не входят.
+End-to-end система сбора и анализа потоковых данных: генератор событий → ClickHouse →
+Superset и Jupyter. Вся система поднимается одной командой `docker compose up`.
 
-## Запуск стенда
+**Предметная область** (свой вариант): результаты торгов на автоаукционах мира — 11 площадок
+в Японии (5), США (3), Южной Корее (2) и Великобритании (1), 40 моделей автомобилей 17 марок,
+японская шкала оценок состояния (S, 6, 5, 4.5, 4, 3.5, 3, 2, 1 и битые R, RA).
+Одно событие — результат торгов по одному лоту (одной машине): стартовая и итоговая цена,
+число ставок, продан или нет.
 
-Нужен запущенный Docker Desktop / Docker Engine с Compose. Команды из корня этого репозитория:
+## Архитектура
 
-```bash
-cp .env.example .env
-docker compose up --build -d
-docker compose ps
+```mermaid
+flowchart LR
+    G["Генератор<br/>Python 3.13"] -- "INSERT пачками<br/>раз в 2 с" --> CH[("ClickHouse<br/>факт + справочники<br/>+ 3 MV")]
+    CH --> S["Superset<br/>дашборд"]
+    CH --> J["Jupyter<br/>ноутбук"]
+    CH --> UI["Панель стенда<br/>FastAPI"]
+    S --- PG[("Postgres<br/>метаданные Superset")]
+    S --- R[("Redis<br/>кэш Superset")]
+    UI -. "статус, стоп" .-> G
 ```
 
-Первый запуск загружает образы, собирает сервисы и загружает историю с `GENERATOR_BACKFILL_START`.
-Чтобы быстрее проверить небольшой период, перед первым стартом поменяйте эту дату в `.env`.
-
-- Панель: [localhost:8000](http://localhost:8000).
-- Superset: [localhost:8088](http://localhost:8088), локальные значения по умолчанию — `admin` / `admin`.
-- ClickHouse HTTP: [localhost:8123](http://localhost:8123), пользователь `default`, пароль `auction-local`.
-- Состояние генератора: [localhost:9100/rate](http://localhost:9100/rate).
-
-Superset автоматически создаёт администратора и подключение **Auto auctions** к базе `auctions`.
-Для просмотра данных откройте SQL Lab и выполните `SELECT * FROM auctions.lot_sales LIMIT 20`.
-Набор данных для будущих графиков можно создать из представления `lot_sales`.
-Пароли и имя базы задаются через `.env`; существующему администратору пароль при перезапуске не меняется.
-
-```bash
-docker compose logs --tail=100 generator
-docker compose stop generator
-docker compose start generator
-docker compose down
-```
-
-Обычный `down` сохраняет данные в томах. Кнопка остановки в панели завершает процесс генератора;
-для его повторного запуска используйте `docker compose start generator`.
-Все опубликованные порты привязаны к localhost. Просмотр логов работает через Docker socket
-и ограничен контейнерами Compose-проекта `auto-auction-analytics`.
-
-## Что работает
-
-- 11 площадок, 40 моделей автомобилей, 11 оценок состояния.
-- Генерация зависимых метрик: возраст, пробег, стартовая/итоговая цена, ставки и статус продажи.
-- Суточная/недельная активность площадок и тренд цен; редкие размеченные аномалии.
-- Загрузка истории и автоматический переход к текущим торгам.
-- Пакетная запись, повторы с задержкой и сохранение прогресса в ClickHouse.
-- Воспроизводимые данные и идентификаторы при одинаковых параметрах и минуте UTC.
-- Панель состояния, просмотр справочников и лотов, фильтры, агрегаты по минутам/часам/дням.
-- Изменение размера пачки без перезапуска и корректная остановка.
-- Superset с драйвером ClickHouse и автоматической настройкой подключения.
-
-Данные синтетические: каталог моделей общий для всех площадок. Это демонстрация аналитической
-инфраструктуры, а не источник реальных рыночных цен или расписаний торгов.
-
-## Как устроены данные
-
-| Таблица / представление | Содержание |
+| Сервис | Что делает |
 |---|---|
-| `dim_auction` | Площадка, город, страна, день торгов |
-| `dim_model` | Бренд, модель, кузов, топливо |
-| `dim_grade` | Оценка состояния, признак аварийного автомобиля |
-| `fact_lot_sale` | Один результат торгов: UUID, связи со справочниками, время, номер лота, год, пробег, цены, ставки, статус, аномалия |
-| `lot_sales` | Факты со справочниками, готовые для просмотра и SQL Lab |
-| `generator_checkpoint` | Следующая минута для генерации и отпечаток параметров потока |
+| `clickhouse` | Хранит все события. Схема создаётся init-скриптами из [clickhouse/init](clickhouse/init) при первом старте |
+| `generator` | Генерирует историю за последние 30 дней, затем живой поток: пачка лотов раз в 2 секунды |
+| `superset` | BI: дашборд создаётся автоматически при старте ([superset/dashboard.py](superset/dashboard.py)) |
+| `superset-db` | Postgres с метаданными Superset (пользователи, графики, дашборды) |
+| `superset-cache` | Redis — кэш результатов запросов Superset |
+| `jupyter` | Jupyter Lab с ноутбуком [notebooks/auction_analysis.ipynb](notebooks/auction_analysis.ipynb) |
+| `ui` | Панель стенда: состояние сервисов, просмотр таблиц и MV, остановка генератора, логи |
 
-Время хранится в UTC, цены — в целых USD. `unsold` имеет итоговую цену 0;
-среднюю/медианную цену и объём продаж следует считать только по `sold`.
+Порядок старта задан через `depends_on` с `condition: service_healthy`: генератор, Superset
+и Jupyter ждут, пока ClickHouse ответит на healthcheck, поэтому не падают при старте.
 
-Факты и справочники используют `ReplacingMergeTree`. Для прямых запросов к ним нужен `FINAL`,
-иначе до фонового слияния могут быть видны физические повторы строк.
-**Для анализа используйте `lot_sales`: оно уже применяет `FINAL` до JOIN.**
-Повторная вставка одной пачки не меняет логические результаты запросов.
+## Запуск
 
-## Временная модель и восстановление
+Нужен Docker Desktop (или Docker Engine) с Compose.
 
-Один шаг моделирования — минута. Число лотов зависит от активности площадок и `lots_at_peak`.
-История генерируется по этим минутам без ожидания; после достижения настоящего времени
-новая пачка появляется на следующей минуте. `interval_seconds` — частота проверки часов,
-а не количество торгов. Будущие лоты не создаются.
+```bash
+cp .env.example .env        # в PowerShell: Copy-Item .env.example .env
+docker compose up -d --build
+docker compose ps           # все сервисы должны стать healthy
+```
 
-`batch_size` — целевой размер INSERT. Минуту не разделяем, поэтому фактическая пачка может
-превысить целевой размер на число лотов одной минуты. Изменение размера пачки в панели
-действительно учитывается в цикле и не меняет генерируемые данные.
+Первый запуск скачивает образы и догружает историю за 30 дней (~4 млн строк, несколько минут —
+прогресс виден в панели на порту 8000). Дальше идёт живой поток. Чтобы история грузилась
+быстрее, перед первым запуском уменьшите `GENERATOR_BACKFILL_DAYS` в `.env`.
 
-Для каждой минуты случайный поток и UUID воспроизводимы независимо от предыдущих вызовов.
-Номер лота выделяется из блока для местной минуты площадки; возможны пропуски номеров.
-Область уникальности номера — площадка + местная дата. Полный идентификатор результата — UUID.
+```bash
+docker compose logs -f generator     # живой поток: «Записано лотов: 3 ...» каждые 2 секунды
+docker compose down                  # остановить; данные остаются в volumes
+docker compose up -d                 # запустить снова — генератор продолжит с последнего лота
+docker compose down -v               # остановить и удалить все данные
+```
 
-Начальные параметры потока фиксируются до первой вставки. После успешного INSERT сохраняется
-следующая минута. При сбое между записью фактов и прогресса минута воспроизводится повторно;
-`FINAL` исключает повторы при чтении. Прогресс не вычисляется по `max(event_ts)`, поэтому
-частично записанная пачка не приводит к пропуску остальных лотов.
+## Порты и логины
 
-Предполагается **один процесс генератора на базу**. Seed, интенсивность, вероятность аномалий
-и каталог нельзя менять посреди существующего потока: приложение выдаст понятную ошибку.
-Для другого сценария создайте отдельную базу через `CLICKHOUSE_DATABASE`.
-Дата начала применяется только при отсутствии сохранённого прогресса.
+Значения по умолчанию из [.env.example](.env.example). Все пароли задаются только в `.env`.
 
-## Локальный запуск без Docker
+| Сервис | Адрес | Логин / пароль |
+|---|---|---|
+| Superset | http://localhost:8088 | `admin` / `admin` |
+| Дашборд | http://localhost:8088/superset/dashboard/auctions/ | — |
+| Jupyter | http://localhost:8888 | токен `auction-notebook` |
+| Панель стенда | http://localhost:8000 | — |
+| ClickHouse (HTTP) | http://localhost:8123 | `default` / `auction-local` |
+| ClickHouse (native) | localhost:9000 | `default` / `auction-local` |
+| Статус генератора | http://localhost:9100/rate | — |
+| Postgres Superset | только внутри сети compose | `superset` / `superset-local` |
 
-Нужны Python 3.12+ и [uv](https://docs.astral.sh/uv/). Из корня проекта:
+## Данные
+
+Схема «звезда»: таблица фактов и 5 справочников.
+
+| Таблица | Поля | Кто заполняет |
+|---|---|---|
+| `fact_lot_sale` | lot_sale_id, auction_id, model_id, grade_id, date_id, time_id, event_ts, lot_number, manufacture_year, mileage_km, start_price_usd, final_price_usd, bids_count, sale_status, is_anomaly | генератор |
+| `dim_auction` | auction_id, name, city, country, trading_weekday | генератор |
+| `dim_model` | model_id, brand, model, body_type, fuel_type | генератор |
+| `dim_grade` | grade_id, grade_code, is_accident | генератор |
+| `dim_date` | date_id, date, year, month, day, weekday | init-скрипт (2025–2030) |
+| `dim_time` | time_id, hour, minute | init-скрипт (1440 минут суток) |
+
+- `fact_lot_sale`: движок `MergeTree`, `PARTITION BY toYYYYMM(event_ts)` (партиция — месяц),
+  `ORDER BY (auction_id, event_ts)` — чаще всего фильтруем по площадке и периоду.
+- `date_id` (ГГГГММДД) и `time_id` (минута суток) ClickHouse вычисляет сам из `event_ts`
+  (`MATERIALIZED`-колонки). Время хранится в UTC.
+- `lot_sales` — представление: факт сразу с названиями из справочников (для Superset и панели).
+- Если генератор повторит пачку после сбоя (retry), ClickHouse узнает её по контрольной сумме
+  и не запишет второй раз — ни в факт, ни в MV (`non_replicated_deduplication_window`).
+
+### Материализованные представления
+
+MV срабатывают на каждую вставку в `fact_lot_sale` и дописывают агрегаты в таблицы
+на `SummingMergeTree` ([03_materialized_views.sql](clickhouse/init/03_materialized_views.sql)).
+Считаются только проданные машины.
+
+| MV → таблица | Агрегат |
+|---|---|
+| `mv_sales_hourly` → `sales_hourly` | продано машин и сумма продаж за каждый час на каждой площадке |
+| `mv_model_daily` → `model_daily` | продано машин каждой модели за день и средняя цена |
+| `mv_year_daily` → `year_daily` | по дням и году выпуска: количество, средняя цена, средний пробег |
+
+Проверить, что MV наполняется в реальном времени (выполнить дважды с паузой):
+
+```sql
+SELECT max(hour), sum(sold_count), sum(sales_usd) FROM auctions.sales_hourly;
+```
+
+## Генератор
+
+Код в [generator/src/auction_gen](generator/src/auction_gen).
+
+- **Реалистичные значения:** поля лота связаны. Старше машина → больше пробег;
+  цена = базовая цена модели × скидка за возраст × скидка за пробег × коэффициент оценки × тренд.
+  Число ставок зависит от оценки; меньше 5 ставок — лот не продан (`unsold`, итоговая цена 0).
+- **Суточная сезонность:** активность каждой площадки — колокол вокруг 13:00 местного времени,
+  ночью почти ноль. У каждой площадки свой торговый день недели. Площадки в разных часовых поясах,
+  поэтому поток не прекращается круглые сутки.
+- **Тренд:** цены растут на 5% в год.
+- **Аномалии** (2% лотов, флаг `is_anomaly`): цена в 4–7 раз выше стартовой, скрученный пробег,
+  битая машина по цене целой, «война ставок».
+- **Запись пачками:** история пишется пачками по `GENERATOR_BATCH_SIZE` строк,
+  живой поток — пачкой раз в `GENERATOR_INTERVAL_SECONDS`.
+- **Отказы базы:** повтор записи с растущей паузой (retry с exponential backoff,
+  [retry.py](generator/src/auction_gen/retry.py)).
+- **Graceful shutdown:** по SIGINT/SIGTERM (`docker compose stop`) генератор дописывает
+  текущую пачку и завершается.
+- **Перезапуск:** продолжает с последнего записанного в базу лота.
+
+Настройки (`.env`):
+
+| Переменная | По умолчанию | Смысл |
+|---|---|---|
+| `GENERATOR_INTERVAL_SECONDS` | 2.0 | как часто пишется пачка в живом потоке |
+| `GENERATOR_LOTS_AT_PEAK` | 1000 | интенсивность: лотов в минуту, если все площадки на пике |
+| `GENERATOR_BACKFILL_DAYS` | 30 | за сколько дней сгенерировать историю при первом запуске |
+| `GENERATOR_BATCH_SIZE` | 1000 | строк в одной вставке при загрузке истории |
+| `GENERATOR_SEED` | 42 | seed генератора случайных чисел (воспроизводимость) |
+| `GENERATOR_ANOMALY_PROBABILITY` | 0.02 | доля лотов-аномалий |
+| `GENERATOR_RETRY_*` | 5 попыток, 0.5 → 30 с, ×2 | параметры повтора при ошибке записи |
+
+## Superset
+
+При `docker compose up` контейнер сам выполняет миграции, создаёт администратора, подключение
+к ClickHouse (драйвер `clickhouse-connect`) и дашборд «Автоаукционы: торги в реальном времени»:
+
+- 3 KPI (Big Number): продано машин, средняя цена, заложенные аномалии;
+- временной ряд «Продажи по часам» — **по данным MV** `sales_hourly`;
+- круговая диаграмма «Продажи по странам»;
+- таблица «Топ-10 моделей по продажам»;
+- фильтры «Период» и «Страна»; автообновление каждые 10 секунд.
+
+![Дашборд Superset](docs/screenshots/superset_dashboard.png)
+
+Фильтр «Страна = Япония» применяется ко всем графикам, включая график по MV:
+
+![Дашборд с фильтром](docs/screenshots/superset_filter_japan.png)
+
+## Jupyter
+
+Ноутбук [notebooks/auction_analysis.ipynb](notebooks/auction_analysis.ipynb) подключается
+к ClickHouse и содержит 6 запросов, 5 графиков и выводы:
+
+1. суточная динамика по странам — пики сдвинуты на часовой пояс площадок;
+2. год выпуска → цена и пробег (запрос к MV `year_daily`);
+3. оценка состояния → цена и доля проданных;
+4. поиск заложенных аномалий **по значениям полей** (флаг `is_anomaly` — только для проверки):
+   точность ~99.9%, полнота ~88%.
+
+![Jupyter](docs/screenshots/jupyter_notebook.png)
+
+![Суточная динамика](docs/screenshots/jupyter_daily.png)
+
+![Поиск аномалий](docs/screenshots/jupyter_anomalies.png)
+
+## Панель стенда
+
+http://localhost:8000 — состояние ClickHouse, Superset и генератора, просмотр таблиц и MV
+с фильтрами, остановка генератора, логи контейнеров.
+
+![Панель стенда](docs/screenshots/ui_panel.png)
+
+## Структура репозитория
+
+```
+clickhouse/init/        SQL: таблицы, календарь, материализованные представления
+generator/              генератор (Python-пакет auction_gen, зависимости через uv)
+  src/auction_gen/
+    generation/         справочники, сезонность, метрики лота, аномалии, сборка пачки
+    repository/         запись в ClickHouse и в память
+    service/            основной цикл: история → живой поток
+    config.py, retry.py, control.py, cli.py
+superset/               образ Superset: настройки, автонастройка, создание дашборда
+jupyter/                образ Jupyter
+notebooks/              ноутбук с анализом
+ui/                     панель стенда (FastAPI + HTML/JS)
+demos/                  пошаговые демо генератора
+docker-compose.yml, Dockerfile, .env.example
+```
+
+## Разработка без Docker
 
 ```bash
 uv sync --project generator
-uv run --project generator auction-generator --once
-uv run --project generator python -m auction_gen --once
-uv run --project generator auction-generator --repository clickhouse
+uv run --project generator ruff check .                  # линтер
+uv run --project generator python demos/01_in_memory.py  # одна пачка без базы
 ```
-
-Последняя команда требует работающего ClickHouse с параметрами из `.env`.
-Для непрерывной работы без БД уберите `--repository clickhouse`; данные будут только в памяти.
-Один запуск `--once` записывает одну пачку истории и выходит. Если история уже догнала
-текущее время, команда не создаёт будущие данные.
-
-Генератор читает корневой `.env` при запуске из исходников, независимо от текущего каталога.
-В контейнерах значения передаются Compose через окружение.
-
-Для локальной панели:
-
-```bash
-uv run --project generator --with-requirements ui/requirements.txt uvicorn ui.app:app --port 8000
-```
-
-Локальная панель использует `GENERATOR_CONTROL_URL=http://localhost:9100` и
-`SUPERSET_URL=http://localhost:8088` по умолчанию. Чтобы включить управление локальным
-генератором, задайте `GENERATOR_CONTROL_PORT=9100` в `.env`.
-
-## Проверки и демонстрации
-
-```bash
-uv run --project generator pytest
-uv run --project generator ruff check .
-uv run --project generator ruff format --check .
-uv run --project generator mypy --config-file generator/pyproject.toml generator/src
-uv run --project generator python demos/01_in_memory.py
-uv run --project generator python demos/02_to_clickhouse.py
-uv run --project generator python demos/03_wait_for_clickhouse.py --timeout 60
-uv run --project generator python demos/04_continuous.py
-```
-
-Тесты SQL на встроенном ClickHouse опциональны; чтобы включить их:
-
-```bash
-uv run --project generator --with chdb pytest
-```
-
-Тесты покрывают повторы вставки, сбой сохранения прогресса, возобновление, отсутствие будущих
-событий, смену размера пачки, детерминизм, предметные ограничения, HTTP-управление и панель.
-Демо 02–03 требуют ClickHouse; демо 04 по умолчанию пишет в память.
-
-## Структура
-
-```text
-generator/src/auction_gen/
-  cli.py, __main__.py       # запуск и сборка зависимостей
-  config.py, retry.py      # настройки и повторы
-  models.py                # доменная модель
-  generation/              # каталог, сезонность, метрики, лоты, аномалии
-  repository/              # контракт, память, ClickHouse
-  service/generator.py     # история, текущие события, прогресс
-  control.py               # HTTP-статус, размер пачки, остановка
-ui/                        # FastAPI + HTML/CSS/JS
-superset/                  # образ, настройки, начальное подключение
-demos/                     # сценарии демонстрации
-generator/tests/, tests/   # проверки генератора, SQL, HTTP и панели
-```
-
-Архитектура и ограничения: [docs/architecture.md](docs/architecture.md).
-Результаты проверки: [docs/validation.md](docs/validation.md).
-Первоначальный аудит до реализации: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
