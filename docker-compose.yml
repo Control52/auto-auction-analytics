@@ -118,6 +118,26 @@ services:
       generator:
         condition: service_healthy
 
+  jupyter:
+    build: ./jupyter
+    env_file: .env   # CLICKHOUSE_* для подключения из ноутбука, JUPYTER_TOKEN для входа
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+    ports:
+      - "127.0.0.1:8888:8888"
+    volumes:
+      # ноутбуки лежат в репозитории и видны в Jupyter без пересборки образа
+      - ./notebooks:/home/jovyan/work
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8888/api"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
 volumes:
   clickhouse_data:    # данные ClickHouse переживают перезапуск
   superset_db_data:   # метаданные Superset (дашборды, пользователи)
