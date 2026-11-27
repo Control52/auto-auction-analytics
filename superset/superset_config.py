@@ -16,7 +16,7 @@ SQLALCHEMY_DATABASE_URI = (
 
 # Кэш — в отдельном Redis
 REDIS_URL = f"redis://{os.environ['SUPERSET_CACHE_HOST']}:6379/0"
-CACHE_TIMEOUT_SECONDS = 60  # данные идут потоком, поэтому кэшируем ненадолго
+CACHE_TIMEOUT_SECONDS = 10  # данные идут потоком: кэш не дольше автообновления дашборда
 
 
 def redis_cache(prefix: str) -> dict[str, object]:
