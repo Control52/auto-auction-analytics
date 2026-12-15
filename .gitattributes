@@ -1,0 +1,4 @@
+# Все текстовые файлы храним и достаём с LF-окончаниями строк.
+# Иначе на Windows git превращает их в CRLF, и shell-скрипты в Linux-контейнерах
+# (например superset/entrypoint.sh) падают с ошибкой "bad interpreter".
+* text=auto eol=lf

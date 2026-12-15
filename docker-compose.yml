@@ -1,0 +1,143 @@
+name: auto-auction-analytics
+
+# Все пароли и настройки берутся из файла .env (образец — .env.example).
+# Запись ${VAR:?текст} значит: если переменной нет в .env, compose не запустится
+# и покажет этот текст — так пароль не может «тихо» взяться из кода.
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.3
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:?нет в .env}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?нет в .env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?нет в .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:8123:8123"   # HTTP: генератор, Superset, Jupyter
+      - "127.0.0.1:9000:9000"   # нативный протокол: clickhouse-client
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      # SQL-скрипты из этой папки ClickHouse выполняет при первом старте (пустой volume)
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8123/ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  generator:
+    build:
+      context: .
+      target: generator
+    env_file: .env   # все GENERATOR_* и CLICKHOUSE_* из .env
+    environment:
+      # внутри сети compose ClickHouse доступен по имени сервиса, а не localhost
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      GENERATOR_CONTROL_PORT: "9100"   # HTTP-управление для панели UI
+    ports:
+      - "127.0.0.1:9100:9100"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; s=json.load(urllib.request.urlopen('http://localhost:9100/rate', timeout=3)); assert s['mode'] in ('backfill', 'realtime')"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    stop_grace_period: 45s
+
+  # Метаданные Superset (пользователи, графики, дашборды)
+  superset-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${SUPERSET_DB_NAME:?нет в .env}
+      POSTGRES_USER: ${SUPERSET_DB_USER:?нет в .env}
+      POSTGRES_PASSWORD: ${SUPERSET_DB_PASSWORD:?нет в .env}
+    volumes:
+      - superset_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # Кэш Superset: результаты запросов к ClickHouse, чтобы дашборд не пересчитывал их каждый раз
+  superset-cache:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  superset:
+    build: ./superset
+    env_file: .env   # SUPERSET_*, CLICKHOUSE_*
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      SUPERSET_DB_HOST: superset-db
+      SUPERSET_CACHE_HOST: superset-cache
+    ports:
+      - "127.0.0.1:8088:8088"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      superset-db:
+        condition: service_healthy
+      superset-cache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8088/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  ui:
+    build:
+      context: .
+      target: ui
+    env_file: .env
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      GENERATOR_CONTROL_URL: http://generator:9100
+      SUPERSET_URL: http://superset:8088
+      COMPOSE_PROJECT_NAME: auto-auction-analytics
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # для вкладки «Логи» в панели
+    depends_on:
+      generator:
+        condition: service_healthy
+
+  jupyter:
+    build: ./jupyter
+    env_file: .env   # CLICKHOUSE_* для подключения из ноутбука, JUPYTER_TOKEN для входа
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+    ports:
+      - "127.0.0.1:8888:8888"
+    volumes:
+      # ноутбуки лежат в репозитории и видны в Jupyter без пересборки образа
+      - ./notebooks:/home/jovyan/work
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8888/api"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  clickhouse_data:    # данные ClickHouse переживают перезапуск
+  superset_db_data:   # метаданные Superset (дашборды, пользователи)
